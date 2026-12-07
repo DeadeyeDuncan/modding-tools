@@ -225,3 +225,25 @@ def test_parse_dependency_operator_case_insensitive(operator_staging):
     cfg = pay / "fomod" / "ModuleConfig.xml"
     cfg.write_text(OPERATOR_XML.replace('operator="Or"', 'operator="OR"'), encoding="utf-8")
     assert fomod.parse(pay)["conditional"][0]["operator"] == "Or"
+
+
+def _at_least_one_tree():
+    plugin = lambda n: {"name": n, "description": "", "files": [], "flags": {}}
+    return {"steps": [{"name": "Main", "groups": [
+        {"name": "Pick", "type": "SelectAtLeastOne",
+         "plugins": [plugin("A"), plugin("B")]}]}]}
+
+
+def test_select_at_least_one_rejects_zero_picks():
+    tree = _at_least_one_tree()
+    with pytest.raises(fomod.FomodError):
+        fomod.selected_plugins(tree, {"Main::Pick": []})
+    with pytest.raises(fomod.FomodError):
+        fomod.selected_plugins(tree, {})
+
+
+def test_select_at_least_one_accepts_one_or_more_picks():
+    tree = _at_least_one_tree()
+    assert [p["name"] for p in fomod.selected_plugins(tree, {"Main::Pick": ["A"]})] == ["A"]
+    assert [p["name"] for p in
+            fomod.selected_plugins(tree, {"Main::Pick": ["A", "B"]})] == ["A", "B"]

@@ -125,6 +125,8 @@ def selected_plugins(tree, picks):
                 raise FomodError(f"group {key!r} is SelectExactlyOne - got {len(names)} picks")
             if gtype == "selectatmostone" and len(names) > 1:
                 raise FomodError(f"group {key!r} is SelectAtMostOne - got {len(names)} picks")
+            if gtype == "selectatleastone" and len(names) < 1:
+                raise FomodError(f"group {key!r} is SelectAtLeastOne - got {len(names)} picks")
             if gtype == "selectall":
                 names = list(by_name)
             chosen += [by_name[n] for n in names]
