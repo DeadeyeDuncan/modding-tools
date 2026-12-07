@@ -395,6 +395,45 @@ def test_guarded_clean_accepts_dotdot_that_stays_inside_data(tmp_path):
     assert (quarantine / "meshes/b.nif").is_file()
 
 
+def test_guarded_clean_protects_dot_and_in_data_dotdot_spellings(tmp_path):
+    """A protected input spelled with a './' prefix, or reached through an
+    in-Data '..' climb, is still protected: the path is canonicalized
+    before the protected_inputs check, so the spelling cannot bypass it."""
+    data = tmp_path / "Data"
+    quarantine = tmp_path / "q"
+    prot = _mk(data, "textures/dyndolod/lod/version.ini")
+    (data / "meshes").mkdir(parents=True)
+    manifest = ["./textures/dyndolod/lod/version.ini",
+                "meshes/../textures/dyndolod/lod/version.ini",
+                "meshes\\..\\textures\\dyndolod\\lod\\version.ini"]
+    rep = lodregen.guarded_clean(str(data), manifest, PROTECTED, str(quarantine))
+    assert rep["protected"] == manifest       # original spellings reported
+    assert rep["moved"] == []
+    assert rep["missing"] == []
+    assert prot.is_file()
+    assert not quarantine.exists()
+
+
+def test_guarded_clean_two_spellings_of_one_file_move_once(tmp_path):
+    """Two spellings of one movable file: the first claims it, the repeat is
+    reported missing -- no FileNotFoundError mid pass 2, and later lines
+    still move (all-or-nothing is not broken by a duplicate)."""
+    data = tmp_path / "Data"
+    quarantine = tmp_path / "q"
+    a = _mk(data, "meshes/a.nif")
+    z = _mk(data, "meshes/z.nif")
+    _mk(data, "meshes/x/keep.nif")          # so 'meshes/x/..' resolves on disk too
+    manifest = ["meshes/a.nif", "./meshes/a.nif", "meshes/x/../a.nif",
+                ".\\meshes\\a.nif", "meshes/z.nif"]
+    rep = lodregen.guarded_clean(str(data), manifest, PROTECTED, str(quarantine))
+    assert rep["moved"] == ["meshes/a.nif", "meshes/z.nif"]
+    assert rep["missing"] == ["./meshes/a.nif", "meshes/x/../a.nif",
+                              ".\\meshes\\a.nif"]
+    assert not a.exists() and not z.exists()
+    assert (quarantine / "meshes/a.nif").is_file()
+    assert (quarantine / "meshes/z.nif").is_file()
+
+
 def test_read_lines_bomsafe(tmp_path):
     f = tmp_path / "m.txt"
     f.write_bytes(b"\xef\xbb\xbf" + b"a.dds\r\nb.dds\r\n\r\n")

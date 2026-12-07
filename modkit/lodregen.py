@@ -785,20 +785,24 @@ def guarded_clean(data_dir, manifest_lines, patterns, quarantine_dir):
             raise LodregenError(
                 f"manifest line points outside Data -- refusing the whole "
                 f"clean: {rel}")
-        src = data_dir / rel
+        # canonical (lexically collapsed) form: './x', 'a/../x' and 'x' are
+        # one file, so a spelling cannot dodge protected_inputs or queue the
+        # same file twice. The original `rel` is kept for the report.
+        canon = posixpath.normpath(rel.replace("\\", "/"))
+        src = data_dir / canon
         if src.is_dir():
             raise LodregenError(
                 f"manifest line names a directory -- refusing the whole "
                 f"clean (no blanket deletes): {rel}")
-        if is_protected(rel, patterns):
+        if is_protected(canon, patterns):
             report["protected"].append(rel)
             continue
-        key = normalize_rel(rel)
+        key = normalize_rel(canon)
         if key in queued or not src.is_file():
             report["missing"].append(rel)
             continue
         queued.add(key)
-        plan.append((src, quarantine_dir / rel))
+        plan.append((src, quarantine_dir / canon))
         report["moved"].append(rel)
 
     # ---- pass 2: execute -- only reached once pass 1 raised nothing ----
