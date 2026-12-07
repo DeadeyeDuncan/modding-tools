@@ -384,6 +384,11 @@ def migrate_data(data, ledger_path):
         if "installed" not in e:
             manual.append(f"MANUAL {label}: no 'installed' date - backfill with "
                           f"`update --name \"{label}\" --installed YYYY-MM-DD`")
+        elif not (isinstance(e["installed"], str) and DATE_RE.match(e["installed"])):
+            manual.append(f"MANUAL {label}: 'installed' {e['installed']!r} is not YYYY-MM-DD - fix with "
+                          f"`update --name \"{label}\" --installed YYYY-MM-DD`")
+        if "removed" in e and not (isinstance(e["removed"], str) and DATE_RE.match(e["removed"])):
+            manual.append(f"MANUAL {label}: 'removed' {e['removed']!r} is not YYYY-MM-DD - fix manually")
     return report, manual, pending
 
 

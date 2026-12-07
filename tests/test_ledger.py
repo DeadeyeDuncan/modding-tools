@@ -542,6 +542,26 @@ class MigrateTests(LedgerTestCase):
         # regression: no orphan manifest may spill before the save gate
         self.assertEqual({p.name for p in self.manifests.iterdir()}, manifests_before)
 
+    def test_malformed_dates_flagged_manual_nonzero_exit(self):
+        # a present-but-malformed date is a pre-existing violation migrate
+        # tolerates on save; it must still be reported and exit nonzero
+        cases = [
+            ({"name": "Bad Installed", "installed": "2026/06/20", "nexus": 5},
+             "MANUAL Bad Installed: 'installed' '2026/06/20' is not YYYY-MM-DD"),
+            ({"name": "Bad Removed", "installed": "2026-06-20", "nexus": 5,
+              "removed": "yesterday", "removedReason": "x"},
+             "MANUAL Bad Removed: 'removed' 'yesterday' is not YYYY-MM-DD"),
+        ]
+        for entry, expected in cases:
+            for argv in ((), ("--apply",)):
+                with self.subTest(name=entry["name"], argv=argv):
+                    self.write_ledger([dict(entry)])
+                    code, out = self.run_cli("migrate", *argv)
+                    self.assertEqual(code, 1)
+                    self.assertIn(expected, out)
+        # apply still saved the unrelated normalization
+        self.assertEqual(self.reload()["mods"][0]["nexusId"], 5)
+
     def test_sanitized_name_collision_leaves_no_orphan_manifest(self):
         # "Mod A" and "Mod-A" are distinct names but share manifests\Mod-A.txt;
         # the second extraction must be a SKIP, not a mid-write abort that
