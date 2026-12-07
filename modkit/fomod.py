@@ -93,10 +93,12 @@ def parse(payload_dir):
                 for pat in patterns:
                     if _local(pat.tag) != "pattern":
                         continue
-                    entry = {"flags": {}, "files": []}
+                    entry = {"flags": {}, "operator": "And", "files": []}
                     for part in pat:
                         pt = _local(part.tag)
                         if pt == "dependencies":
+                            if part.get("operator", "And").strip().lower() == "or":
+                                entry["operator"] = "Or"
                             for dep in part.iter():
                                 if _local(dep.tag) == "flagdependency":
                                     entry["flags"][dep.get("flag", "")] = dep.get("value", "")
@@ -142,7 +144,8 @@ def apply(payload_dir, staging_dir, picks):
     for p in chosen:
         file_specs += p["files"]
     for cond in tree["conditional"]:
-        if cond["flags"] and all(flags.get(k) == v for k, v in cond["flags"].items()):
+        match = any if cond.get("operator") == "Or" else all
+        if cond["flags"] and match(flags.get(k) == v for k, v in cond["flags"].items()):
             file_specs += cond["files"]
     dest_root = Path(staging_dir) / "payload_final"
     if dest_root.exists():

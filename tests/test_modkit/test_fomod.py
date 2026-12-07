@@ -125,3 +125,103 @@ def test_cli_fomod_print_and_apply(game_env, preset, run_cli, fomod_staging, tmp
     st = mstate.InstallState.load(str(staging))
     assert st.data["stages"]["fomod"]
     assert st.data["vet_results"]["fomod"]["files"] == 3
+
+
+OPERATOR_XML = """<config xmlns="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
+  <moduleName>Op Mod</moduleName>
+  <installSteps order="Explicit">
+    <installStep name="Main">
+      <optionalFileGroups order="Explicit">
+        <group name="Extras" type="SelectAny">
+          <plugins order="Explicit">
+            <plugin name="A">
+              <description>a</description>
+              <conditionFlags><flag name="a">On</flag></conditionFlags>
+            </plugin>
+            <plugin name="B">
+              <description>b</description>
+              <conditionFlags><flag name="b">On</flag></conditionFlags>
+            </plugin>
+          </plugins>
+        </group>
+      </optionalFileGroups>
+    </installStep>
+  </installSteps>
+  <conditionalFileInstalls>
+    <patterns>
+      <pattern>
+        <dependencies operator="Or">
+          <flagDependency flag="a" value="On" />
+          <flagDependency flag="b" value="On" />
+        </dependencies>
+        <files><file source="extras/or.ini" destination="or.ini" /></files>
+      </pattern>
+      <pattern>
+        <dependencies operator="And">
+          <flagDependency flag="a" value="On" />
+          <flagDependency flag="b" value="On" />
+        </dependencies>
+        <files><file source="extras/and.ini" destination="and.ini" /></files>
+      </pattern>
+      <pattern>
+        <dependencies>
+          <flagDependency flag="a" value="On" />
+          <flagDependency flag="b" value="On" />
+        </dependencies>
+        <files><file source="extras/default.ini" destination="default.ini" /></files>
+      </pattern>
+    </patterns>
+  </conditionalFileInstalls>
+</config>"""
+
+
+@pytest.fixture
+def operator_staging(tmp_path):
+    staging = tmp_path / "20260711-000000-op-mod"
+    pay = staging / "payload"
+    (pay / "fomod").mkdir(parents=True)
+    (pay / "fomod" / "ModuleConfig.xml").write_text(OPERATOR_XML, encoding="utf-8")
+    (pay / "extras").mkdir()
+    for name in ("or.ini", "and.ini", "default.ini"):
+        (pay / "extras" / name).write_text("[x]")
+    return staging, pay
+
+
+def test_parse_records_dependency_operator(operator_staging):
+    _, pay = operator_staging
+    ops = [c["operator"] for c in fomod.parse(pay)["conditional"]]
+    assert ops == ["Or", "And", "And"]  # missing operator defaults to And
+
+
+def test_apply_or_pattern_installs_when_one_flag_matches(operator_staging):
+    staging, pay = operator_staging
+    fomod.apply(pay, staging, {"Main::Extras": ["A"]})
+    final = staging / "payload_final"
+    assert (final / "or.ini").is_file()
+    assert not (final / "and.ini").exists()
+    assert not (final / "default.ini").exists()  # missing operator acts as And
+
+
+def test_apply_or_pattern_skips_when_no_flag_matches(operator_staging):
+    staging, pay = operator_staging
+    fomod.apply(pay, staging, {"Main::Extras": []})
+    final = staging / "payload_final"
+    assert not (final / "or.ini").exists()
+    assert not (final / "and.ini").exists()
+    assert not (final / "default.ini").exists()
+
+
+def test_apply_and_pattern_needs_all_flags(operator_staging):
+    staging, pay = operator_staging
+    fomod.apply(pay, staging, {"Main::Extras": ["A", "B"]})
+    final = staging / "payload_final"
+    assert (final / "or.ini").is_file()
+    assert (final / "and.ini").is_file()
+    assert (final / "default.ini").is_file()
+
+
+def test_parse_dependency_operator_case_insensitive(operator_staging):
+    _, pay = operator_staging
+    cfg = pay / "fomod" / "ModuleConfig.xml"
+    cfg.write_text(OPERATOR_XML.replace('operator="Or"', 'operator="OR"'), encoding="utf-8")
+    assert fomod.parse(pay)["conditional"][0]["operator"] == "Or"
