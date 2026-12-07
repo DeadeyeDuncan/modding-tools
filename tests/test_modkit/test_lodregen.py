@@ -326,6 +326,75 @@ def test_guarded_clean_aborts_before_moving_anything_when_valid_line_precedes_wi
     assert not quarantine.exists()           # nothing was ever quarantined
 
 
+def test_guarded_clean_refuses_dotdot_escape(tmp_path):
+    """A manifest line that climbs out of Data with '..' must abort the
+    whole clean -- the file outside Data is never quarantined. The
+    backslash form is checked too: production runs on Windows."""
+    data = tmp_path / "Data"
+    (data / "meshes").mkdir(parents=True)
+    quarantine = tmp_path / "q"
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"x")
+    for line in ["../outside.txt", "meshes/../../outside.txt",
+                 "..\\outside.txt", "meshes\\..\\..\\outside.txt"]:
+        with pytest.raises(lodregen.LodregenError, match="outside Data"):
+            lodregen.guarded_clean(str(data), [line], PROTECTED, str(quarantine))
+        assert outside.is_file(), line
+        assert not quarantine.exists(), line
+
+
+def test_guarded_clean_refuses_absolute_paths(tmp_path):
+    """Absolute lines -- POSIX, Windows drive, drive-relative, rooted and
+    UNC forms -- abort the whole clean, even when the file exists."""
+    data = tmp_path / "Data"
+    data.mkdir()
+    quarantine = tmp_path / "q"
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"x")
+    for line in [str(outside), "/tmp/x", "C:\\x", "C:/x", "C:x",
+                 "\\x", "\\\\server\\share\\x"]:
+        with pytest.raises(lodregen.LodregenError, match="outside Data"):
+            lodregen.guarded_clean(str(data), [line], PROTECTED, str(quarantine))
+        assert outside.is_file(), line
+        assert not quarantine.exists(), line
+
+
+def test_guarded_clean_escape_after_valid_line_moves_nothing(tmp_path):
+    """All-or-nothing: an escaping line LATER in the manifest still aborts
+    before the valid line that precedes it is moved."""
+    data = tmp_path / "Data"
+    quarantine = tmp_path / "q"
+    out_file = _mk(data, "meshes/terrain/tamriel/objects/tamriel.4.0.-1.bto")
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"x")
+    manifest = [
+        "meshes/terrain/tamriel/objects/tamriel.4.0.-1.bto",   # valid
+        "../outside.txt",                                      # escape -> abort
+    ]
+    with pytest.raises(lodregen.LodregenError, match="outside Data"):
+        lodregen.guarded_clean(str(data), manifest, PROTECTED, str(quarantine))
+    assert out_file.is_file()
+    assert outside.is_file()
+    assert not quarantine.exists()
+
+
+def test_guarded_clean_accepts_dotdot_that_stays_inside_data(tmp_path):
+    """'..' segments that never climb above Data, and harmless './'
+    prefixes, are ACCEPTED: the line still names a file inside Data."""
+    data = tmp_path / "Data"
+    quarantine = tmp_path / "q"
+    a = _mk(data, "meshes/a.nif")
+    b = _mk(data, "meshes/b.nif")
+    manifest = ["meshes/../meshes/a.nif", "./meshes/b.nif",
+                "meshes\\..\\meshes\\c.nif"]   # backslash form, stays inside
+    rep = lodregen.guarded_clean(str(data), manifest, PROTECTED, str(quarantine))
+    assert rep["moved"] == ["meshes/../meshes/a.nif", "./meshes/b.nif"]
+    assert rep["missing"] == ["meshes\\..\\meshes\\c.nif"]   # no such file
+    assert not a.exists() and not b.exists()
+    assert (quarantine / "meshes/a.nif").is_file()
+    assert (quarantine / "meshes/b.nif").is_file()
+
+
 def test_read_lines_bomsafe(tmp_path):
     f = tmp_path / "m.txt"
     f.write_bytes(b"\xef\xbb\xbf" + b"a.dds\r\nb.dds\r\n\r\n")
