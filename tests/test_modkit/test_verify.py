@@ -59,3 +59,15 @@ def test_swap_refs_parser(tmp_path):
     (d / "normal.ini").write_text("ref=Ignored.esp\n", encoding="utf-8")
     refs = verify.swap_distr_refs(d)
     assert refs == ["Magic Mod.esp"]
+
+
+def test_swap_refs_parser_keeps_ampersand_names(tmp_path):
+    d = tmp_path / "pay"
+    d.mkdir()
+    (d / "a_DISTR.ini").write_text(
+        "Spell = 0x800~Hearth & Home.esp|NONE\n", encoding="utf-8")
+    (d / "b_SWAP.ini").write_text(
+        "0x123~Arms & Armor.esm|0x456~Plain.esp\n", encoding="utf-8")
+    assert verify.swap_distr_refs(d) == [
+        "Arms & Armor.esm", "Hearth & Home.esp", "Plain.esp"]
+

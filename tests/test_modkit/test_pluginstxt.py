@@ -177,3 +177,11 @@ def test_read_skips_comments_and_blank_lines(game_env, preset):
         "*SkyUI_SE.esp",
         "DisabledMod.esp",
     ]
+
+
+def test_ampersand_plugin_name_roundtrips_enable_disable(game_env, preset):
+    pluginstxt.enable(preset, "Hearth & Home.esp", "skyui_se.esp")
+    assert "*Hearth & Home.esp" in lines(game_env)
+    assert "*Hearth & Home.esp" in pluginstxt.read(preset)
+    pluginstxt.disable(preset, "Hearth & Home.esp")
+    assert "Hearth & Home.esp" in lines(game_env)
