@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 TOOLS_ROOT = Path(__file__).resolve().parents[2]
@@ -77,6 +78,64 @@ class TestRawConfirm(unittest.TestCase):
             bsa.write_bytes(b"A" * 60 + needle + b"B" * 100)
             self.assertTrue(bsa_index.raw_confirm(str(bsa), "needle.nif", chunk=64))
             self.assertFalse(bsa_index.raw_confirm(str(bsa), "nomatch.nif", chunk=64))
+
+
+class TestUnpackFallback(unittest.TestCase):
+    """list_bsa's unpack+walk fallback, with _lib.run mocked so no BSArch is
+    needed: the listing call yields nothing (forcing the fallback) and the
+    unpack call 'extracts' one fresh file into the folder it was given."""
+
+    FRESH = "meshes\\fresh\\new.nif"
+
+    def _fake_run(self, cmd):
+        if cmd[1] == "unpack":
+            p = Path(cmd[3]) / "meshes" / "fresh" / "new.nif"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"fresh")
+        return 0, ""
+
+    def test_fallback_ignores_stale_files_from_earlier_unpack(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stale = Path(tmp) / "bsa-unpack-fixture" / "meshes" / "old" / "stale.nif"
+            stale.parent.mkdir(parents=True)
+            stale.write_bytes(b"stale")
+            with mock.patch.object(bsa_index._lib, "run", self._fake_run):
+                paths = bsa_index.list_bsa(BSARCH, str(Path(tmp) / "fixture.bsa"),
+                                           tmp_root=tmp)
+            self.assertIn(self.FRESH, paths)
+            self.assertNotIn("meshes\\old\\stale.nif", paths)
+            self.assertEqual(paths, [self.FRESH])
+
+    def test_fallback_leaves_other_folders_under_tmp_root_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sibling = Path(tmp) / "bsa-unpack-other" / "keep.nif"
+            sibling.parent.mkdir(parents=True)
+            sibling.write_bytes(b"keep")
+            loose = Path(tmp) / "unrelated.txt"
+            loose.write_text("keep")
+            with mock.patch.object(bsa_index._lib, "run", self._fake_run):
+                bsa_index.list_bsa(BSARCH, str(Path(tmp) / "fixture.bsa"), tmp_root=tmp)
+            self.assertTrue(sibling.is_file())
+            self.assertTrue(loose.is_file())
+
+    def test_fallback_refuses_symlinked_unpack_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "elsewhere"
+            target.mkdir()
+            precious = target / "precious.nif"
+            precious.write_bytes(b"precious")
+            link = Path(tmp) / "bsa-unpack-fixture"
+            try:
+                os.symlink(str(target), str(link), target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("cannot create symlinks on this machine")
+            with mock.patch.object(bsa_index._lib, "run", self._fake_run):
+                with self.assertRaises(_lib.ForensicsError):
+                    bsa_index.list_bsa(BSARCH, str(Path(tmp) / "fixture.bsa"),
+                                       tmp_root=tmp)
+            self.assertTrue(precious.is_file())
+            self.assertTrue(link.is_symlink())
+            self.assertFalse((target / "meshes").exists())
 
 
 @unittest.skipUnless(os.path.isfile(BSARCH), "BSArch not installed on this machine")
