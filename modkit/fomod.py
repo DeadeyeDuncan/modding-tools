@@ -36,6 +36,33 @@ def _files_of(node):
     return out
 
 
+def _cond(node):
+    """<dependencies> -> (operator, children). operator is "And"/"Or"
+    (case-insensitive, default And); each child is a (flag, value) tuple or a
+    nested (operator, children) group. Only direct children are walked;
+    non-flag dependencies are ignored, and a nested group left with no flag
+    children is dropped rather than counted as true or false."""
+    op = "Or" if node.get("operator", "And").strip().lower() == "or" else "And"
+    children = []
+    for child in node:
+        kind = _local(child.tag)
+        if kind == "flagdependency":
+            children.append((child.get("flag", ""), child.get("value", "")))
+        elif kind == "dependencies":
+            sub = _cond(child)
+            if sub[1]:
+                children.append(sub)
+    return (op, children)
+
+
+def _cond_met(cond, flags):
+    """Evaluate a _cond tree against the active flags dict."""
+    op, children = cond
+    match = any if op == "Or" else all
+    return match(_cond_met(c, flags) if isinstance(c[1], list)
+                 else flags.get(c[0]) == c[1] for c in children)
+
+
 def parse(payload_dir):
     cfg_path = find_config(payload_dir)
     if cfg_path is None:
@@ -96,6 +123,7 @@ def parse(payload_dir):
                     # "deps" keeps every (flag, value) pair in order: "flags"
                     # (a dict) collapses Or-over-one-flag (body=CBBE or
                     # body=3BA) to the last value. "flags" is kept for callers.
+                    # "cond" is the nested And/Or tree apply() evaluates.
                     entry = {"flags": {}, "deps": [], "operator": "And",
                              "files": []}
                     for part in pat:
@@ -103,6 +131,12 @@ def parse(payload_dir):
                         if pt == "dependencies":
                             if part.get("operator", "And").strip().lower() == "or":
                                 entry["operator"] = "Or"
+                            sub = _cond(part)
+                            # schema allows one <dependencies>; AND any extras
+                            if "cond" not in entry or not entry["cond"][1]:
+                                entry["cond"] = sub
+                            elif sub[1]:
+                                entry["cond"] = ("And", [entry["cond"], sub])
                             for dep in part.iter():
                                 if _local(dep.tag) == "flagdependency":
                                     entry["flags"][dep.get("flag", "")] = dep.get("value", "")
@@ -152,9 +186,15 @@ def apply(payload_dir, staging_dir, picks):
     for p in chosen:
         file_specs += p["files"]
     for cond in tree["conditional"]:
-        match = any if cond.get("operator") == "Or" else all
         deps = cond.get("deps", list(cond["flags"].items()))
-        if deps and match(flags.get(k) == v for k, v in deps):
+        if not deps:
+            continue  # no flagDependency anywhere -> never installs
+        if "cond" in cond:
+            met = _cond_met(cond["cond"], flags)
+        else:
+            match = any if cond.get("operator") == "Or" else all
+            met = match(flags.get(k) == v for k, v in deps)
+        if met:
             file_specs += cond["files"]
     dest_root = Path(staging_dir) / "payload_final"
     if dest_root.exists():

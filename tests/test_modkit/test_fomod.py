@@ -302,3 +302,121 @@ def test_select_at_least_one_accepts_one_or_more_picks():
     assert [p["name"] for p in fomod.selected_plugins(tree, {"Main::Pick": ["A"]})] == ["A"]
     assert [p["name"] for p in
             fomod.selected_plugins(tree, {"Main::Pick": ["A", "B"]})] == ["A", "B"]
+
+
+NESTED_XML = """<config xmlns="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
+  <moduleName>Nested Mod</moduleName>
+  <installSteps order="Explicit">
+    <installStep name="Main">
+      <optionalFileGroups order="Explicit">
+        <group name="Flags" type="SelectAny">
+          <plugins order="Explicit">
+            <plugin name="X">
+              <description>x</description>
+              <conditionFlags><flag name="x">1</flag></conditionFlags>
+            </plugin>
+            <plugin name="A">
+              <description>a</description>
+              <conditionFlags><flag name="a">1</flag></conditionFlags>
+            </plugin>
+            <plugin name="B">
+              <description>b</description>
+              <conditionFlags><flag name="b">1</flag></conditionFlags>
+            </plugin>
+          </plugins>
+        </group>
+      </optionalFileGroups>
+    </installStep>
+  </installSteps>
+  <conditionalFileInstalls>
+    <patterns>
+      <pattern>
+        {deps}
+        <files><file source="extras/c.txt" destination="c.txt" /></files>
+      </pattern>
+    </patterns>
+  </conditionalFileInstalls>
+</config>"""
+
+AND_X_OR_AB = """<dependencies operator="And">
+          <flagDependency flag="x" value="1" />
+          <dependencies operator="Or">
+            <flagDependency flag="a" value="1" />
+            <flagDependency flag="b" value="1" />
+          </dependencies>
+        </dependencies>"""
+
+OR_X_AND_AB = """<dependencies operator="Or">
+          <flagDependency flag="x" value="1" />
+          <dependencies operator="And">
+            <flagDependency flag="a" value="1" />
+            <flagDependency flag="b" value="1" />
+          </dependencies>
+        </dependencies>"""
+
+
+def _nested_staging(tmp_path, deps):
+    staging = tmp_path / "20260711-000000-nested-mod"
+    pay = staging / "payload"
+    (pay / "fomod").mkdir(parents=True)
+    (pay / "fomod" / "ModuleConfig.xml").write_text(
+        NESTED_XML.replace("{deps}", deps), encoding="utf-8")
+    (pay / "extras").mkdir()
+    (pay / "extras" / "c.txt").write_text("c")
+    return staging, pay
+
+
+def test_apply_nested_or_inside_and_installs(tmp_path):
+    """Issue #3: And(x, Or(a, b)) with x=1, a=1 must install."""
+    staging, pay = _nested_staging(tmp_path, AND_X_OR_AB)
+    count = fomod.apply(pay, staging, {"Main::Flags": ["X", "A"]})
+    assert (staging / "payload_final" / "c.txt").is_file()
+    assert count == 1
+
+
+def test_apply_nested_or_inside_and_needs_one_of_group(tmp_path):
+    staging, pay = _nested_staging(tmp_path, AND_X_OR_AB)
+    count = fomod.apply(pay, staging, {"Main::Flags": ["X"]})
+    assert not (staging / "payload_final" / "c.txt").exists()
+    assert count == 0
+
+
+@pytest.mark.parametrize("picks,installed", [(["A"], False), (["A", "B"], True),
+                                             (["X"], True), ([], False)])
+def test_apply_nested_and_inside_or(tmp_path, picks, installed):
+    staging, pay = _nested_staging(tmp_path, OR_X_AND_AB)
+    fomod.apply(pay, staging, {"Main::Flags": picks})
+    assert (staging / "payload_final" / "c.txt").is_file() == installed
+
+
+def test_parse_nested_keeps_flat_flags_and_tree(tmp_path):
+    _, pay = _nested_staging(tmp_path, AND_X_OR_AB)
+    entry = fomod.parse(pay)["conditional"][0]
+    assert entry["operator"] == "And"
+    assert entry["deps"] == [("x", "1"), ("a", "1"), ("b", "1")]
+    assert entry["flags"] == {"x": "1", "a": "1", "b": "1"}
+    assert entry["cond"] == ("And", [("x", "1"), ("Or", [("a", "1"), ("b", "1")])])
+
+
+def test_parse_nested_group_without_flags_is_dropped(tmp_path):
+    deps = """<dependencies operator="And">
+          <flagDependency flag="x" value="1" />
+          <dependencies operator="Or">
+            <fileDependency file="Skyrim.esm" state="Active" />
+          </dependencies>
+        </dependencies>"""
+    staging, pay = _nested_staging(tmp_path, deps)
+    assert fomod.parse(pay)["conditional"][0]["cond"] == ("And", [("x", "1")])
+    fomod.apply(pay, staging, {"Main::Flags": ["X"]})
+    assert (staging / "payload_final" / "c.txt").is_file()
+
+
+def test_apply_pattern_with_no_flags_anywhere_installs_nothing(tmp_path):
+    deps = """<dependencies operator="Or">
+          <dependencies operator="And">
+            <fileDependency file="Skyrim.esm" state="Active" />
+          </dependencies>
+        </dependencies>"""
+    staging, pay = _nested_staging(tmp_path, deps)
+    fomod.apply(pay, staging, {"Main::Flags": ["X", "A", "B"]})
+    assert not (staging / "payload_final" / "c.txt").exists()
