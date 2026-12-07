@@ -227,6 +227,61 @@ def test_parse_dependency_operator_case_insensitive(operator_staging):
     assert fomod.parse(pay)["conditional"][0]["operator"] == "Or"
 
 
+SAME_FLAG_OR_XML = """<config xmlns="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
+  <moduleName>Body Mod</moduleName>
+  <installSteps order="Explicit">
+    <installStep name="Main">
+      <optionalFileGroups order="Explicit">
+        <group name="Body" type="SelectExactlyOne">
+          <plugins order="Explicit">
+            <plugin name="CBBE">
+              <description>c</description>
+              <conditionFlags><flag name="body">CBBE</flag></conditionFlags>
+            </plugin>
+            <plugin name="3BA">
+              <description>t</description>
+              <conditionFlags><flag name="body">3BA</flag></conditionFlags>
+            </plugin>
+            <plugin name="UNP">
+              <description>u</description>
+              <conditionFlags><flag name="body">UNP</flag></conditionFlags>
+            </plugin>
+          </plugins>
+        </group>
+      </optionalFileGroups>
+    </installStep>
+  </installSteps>
+  <conditionalFileInstalls>
+    <patterns>
+      <pattern>
+        <dependencies operator="{op}">
+          <flagDependency flag="body" value="CBBE" />
+          <flagDependency flag="body" value="3BA" />
+        </dependencies>
+        <files><file source="extras/cbbe_family.ini" destination="cbbe_family.ini" /></files>
+      </pattern>
+    </patterns>
+  </conditionalFileInstalls>
+</config>"""
+
+
+@pytest.mark.parametrize("op", ["Or", " Or "])
+@pytest.mark.parametrize("pick,installed", [("CBBE", True), ("3BA", True),
+                                            ("UNP", False)])
+def test_apply_or_over_one_flag_with_two_values(tmp_path, op, pick, installed):
+    """The common Or idiom -- one flag, several accepted values -- must
+    install for any listed value, not only the last one parsed."""
+    staging = tmp_path / "20260711-000000-body-mod"
+    pay = staging / "payload"
+    (pay / "fomod").mkdir(parents=True)
+    (pay / "fomod" / "ModuleConfig.xml").write_text(
+        SAME_FLAG_OR_XML.replace("{op}", op), encoding="utf-8")
+    (pay / "extras").mkdir()
+    (pay / "extras" / "cbbe_family.ini").write_text("[x]")
+    fomod.apply(pay, staging, {"Main::Body": [pick]})
+    assert (staging / "payload_final" / "cbbe_family.ini").is_file() == installed
+
+
 def _at_least_one_tree():
     plugin = lambda n: {"name": n, "description": "", "files": [], "flags": {}}
     return {"steps": [{"name": "Main", "groups": [
