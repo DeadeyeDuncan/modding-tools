@@ -309,6 +309,7 @@ def migrate_data(data, ledger_path):
     ledger is known to validate.
     """
     report, manual, pending = [], [], []
+    claimed = {}  # casefolded manifest filename -> (label, content) extracted this run
     for e in data["mods"]:
         if not isinstance(e, dict):
             continue
@@ -362,6 +363,14 @@ def migrate_data(data, ledger_path):
                     existing = target.read_bytes().decode("utf-8-sig").replace("\r\n", "\n").strip()
                     if existing != "\n".join(e["files"]).strip():
                         raise LedgerError(f"manifest already exists with different content: {target}")
+                # distinct names can sanitize to one file ("Mod A" / "Mod  A" /
+                # "MOD-a"); a mid-write clash would orphan the first manifest
+                content = "\n".join(e["files"]).strip()
+                prior = claimed.get(fname.casefold())
+                if prior and prior[1] != content:
+                    raise LedgerError(f"{pointer} already claimed by {prior[0]!r} "
+                                      f"with different content")
+                claimed[fname.casefold()] = (label, content)
                 pending.append((label, e["files"]))
                 e["manifest"] = pointer
                 e["fileCount"] = count
