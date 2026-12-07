@@ -6,7 +6,7 @@ from pathlib import Path
 
 from modkit import deploy, ledger_bridge, state
 
-PLUGIN_REF_RE = re.compile(r"[\w .'()\[\]-]+\.es[pml]\b", re.IGNORECASE)
+PLUGIN_REF_RE = re.compile(r"[\w .'()\[\]&-]+\.es[pml]\b", re.IGNORECASE)
 
 
 def diff_payload_vs_data(preset, pay_root):

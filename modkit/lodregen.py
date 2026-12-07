@@ -18,10 +18,11 @@ import datetime
 import fnmatch
 import json
 import os
+import posixpath
 import shutil
 import struct
 import subprocess
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from modkit import config, deploy, ledger_bridge, pluginstxt
 
@@ -717,6 +718,26 @@ def read_lines_bomsafe(path):
     return [x.strip() for x in raw.replace("\r\n", "\n").split("\n") if x.strip()]
 
 
+def escapes_data(data_dir, rel):
+    """True if a manifest line is absolute or resolves outside data_dir.
+    Windows forms (drive, drive-relative 'C:x', rooted '\\x', UNC) and
+    backslash '..' climbs are caught on any host, since production runs on
+    Windows. Resolution is lexical (abspath, no symlink following), so a
+    symlinked file deployed into Data is still inside Data."""
+    win = PureWindowsPath(rel)
+    if win.drive or win.root:          # also covers POSIX '/abs'
+        return True
+    norm = posixpath.normpath(rel.replace("\\", "/"))
+    if norm == ".." or norm.startswith("../"):
+        return True
+    base = os.path.abspath(data_dir)
+    target = os.path.abspath(os.path.join(base, rel))
+    try:
+        return os.path.commonpath([base, target]) != base
+    except ValueError:                 # different drives (Windows)
+        return True
+
+
 def guarded_clean(data_dir, manifest_lines, patterns, quarantine_dir):
     """Quarantine (never delete) the files a manifest lists out of Data.
 
@@ -733,6 +754,8 @@ def guarded_clean(data_dir, manifest_lines, patterns, quarantine_dir):
 
     Guards, in order:
       * a manifest line containing a wildcard aborts the whole clean
+      * a manifest line that is absolute or resolves outside Data
+        (e.g. '../x', 'meshes/../../x', '/x', 'C:\\x') aborts the whole clean
       * a manifest line naming a directory aborts the whole clean
       * a line matching protected_inputs is SKIPPED and reported
         (polluted manifests are the recorded failure mode -- the manifest
@@ -758,20 +781,28 @@ def guarded_clean(data_dir, manifest_lines, patterns, quarantine_dir):
             raise LodregenError(
                 f"manifest line contains a wildcard -- refusing the whole "
                 f"clean (no blanket deletes): {rel}")
-        src = data_dir / rel
+        if escapes_data(data_dir, rel):
+            raise LodregenError(
+                f"manifest line points outside Data -- refusing the whole "
+                f"clean: {rel}")
+        # canonical (lexically collapsed) form: './x', 'a/../x' and 'x' are
+        # one file, so a spelling cannot dodge protected_inputs or queue the
+        # same file twice. The original `rel` is kept for the report.
+        canon = posixpath.normpath(rel.replace("\\", "/"))
+        src = data_dir / canon
         if src.is_dir():
             raise LodregenError(
                 f"manifest line names a directory -- refusing the whole "
                 f"clean (no blanket deletes): {rel}")
-        if is_protected(rel, patterns):
+        if is_protected(canon, patterns):
             report["protected"].append(rel)
             continue
-        key = normalize_rel(rel)
+        key = normalize_rel(canon)
         if key in queued or not src.is_file():
             report["missing"].append(rel)
             continue
         queued.add(key)
-        plan.append((src, quarantine_dir / rel))
+        plan.append((src, quarantine_dir / canon))
         report["moved"].append(rel)
 
     # ---- pass 2: execute -- only reached once pass 1 raised nothing ----

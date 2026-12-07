@@ -125,3 +125,298 @@ def test_cli_fomod_print_and_apply(game_env, preset, run_cli, fomod_staging, tmp
     st = mstate.InstallState.load(str(staging))
     assert st.data["stages"]["fomod"]
     assert st.data["vet_results"]["fomod"]["files"] == 3
+
+
+OPERATOR_XML = """<config xmlns="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
+  <moduleName>Op Mod</moduleName>
+  <installSteps order="Explicit">
+    <installStep name="Main">
+      <optionalFileGroups order="Explicit">
+        <group name="Extras" type="SelectAny">
+          <plugins order="Explicit">
+            <plugin name="A">
+              <description>a</description>
+              <conditionFlags><flag name="a">On</flag></conditionFlags>
+            </plugin>
+            <plugin name="B">
+              <description>b</description>
+              <conditionFlags><flag name="b">On</flag></conditionFlags>
+            </plugin>
+          </plugins>
+        </group>
+      </optionalFileGroups>
+    </installStep>
+  </installSteps>
+  <conditionalFileInstalls>
+    <patterns>
+      <pattern>
+        <dependencies operator="Or">
+          <flagDependency flag="a" value="On" />
+          <flagDependency flag="b" value="On" />
+        </dependencies>
+        <files><file source="extras/or.ini" destination="or.ini" /></files>
+      </pattern>
+      <pattern>
+        <dependencies operator="And">
+          <flagDependency flag="a" value="On" />
+          <flagDependency flag="b" value="On" />
+        </dependencies>
+        <files><file source="extras/and.ini" destination="and.ini" /></files>
+      </pattern>
+      <pattern>
+        <dependencies>
+          <flagDependency flag="a" value="On" />
+          <flagDependency flag="b" value="On" />
+        </dependencies>
+        <files><file source="extras/default.ini" destination="default.ini" /></files>
+      </pattern>
+    </patterns>
+  </conditionalFileInstalls>
+</config>"""
+
+
+@pytest.fixture
+def operator_staging(tmp_path):
+    staging = tmp_path / "20260711-000000-op-mod"
+    pay = staging / "payload"
+    (pay / "fomod").mkdir(parents=True)
+    (pay / "fomod" / "ModuleConfig.xml").write_text(OPERATOR_XML, encoding="utf-8")
+    (pay / "extras").mkdir()
+    for name in ("or.ini", "and.ini", "default.ini"):
+        (pay / "extras" / name).write_text("[x]")
+    return staging, pay
+
+
+def test_parse_records_dependency_operator(operator_staging):
+    _, pay = operator_staging
+    ops = [c["operator"] for c in fomod.parse(pay)["conditional"]]
+    assert ops == ["Or", "And", "And"]  # missing operator defaults to And
+
+
+def test_apply_or_pattern_installs_when_one_flag_matches(operator_staging):
+    staging, pay = operator_staging
+    fomod.apply(pay, staging, {"Main::Extras": ["A"]})
+    final = staging / "payload_final"
+    assert (final / "or.ini").is_file()
+    assert not (final / "and.ini").exists()
+    assert not (final / "default.ini").exists()  # missing operator acts as And
+
+
+def test_apply_or_pattern_skips_when_no_flag_matches(operator_staging):
+    staging, pay = operator_staging
+    fomod.apply(pay, staging, {"Main::Extras": []})
+    final = staging / "payload_final"
+    assert not (final / "or.ini").exists()
+    assert not (final / "and.ini").exists()
+    assert not (final / "default.ini").exists()
+
+
+def test_apply_and_pattern_needs_all_flags(operator_staging):
+    staging, pay = operator_staging
+    fomod.apply(pay, staging, {"Main::Extras": ["A", "B"]})
+    final = staging / "payload_final"
+    assert (final / "or.ini").is_file()
+    assert (final / "and.ini").is_file()
+    assert (final / "default.ini").is_file()
+
+
+def test_parse_dependency_operator_case_insensitive(operator_staging):
+    _, pay = operator_staging
+    cfg = pay / "fomod" / "ModuleConfig.xml"
+    cfg.write_text(OPERATOR_XML.replace('operator="Or"', 'operator="OR"'), encoding="utf-8")
+    assert fomod.parse(pay)["conditional"][0]["operator"] == "Or"
+
+
+SAME_FLAG_OR_XML = """<config xmlns="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
+  <moduleName>Body Mod</moduleName>
+  <installSteps order="Explicit">
+    <installStep name="Main">
+      <optionalFileGroups order="Explicit">
+        <group name="Body" type="SelectExactlyOne">
+          <plugins order="Explicit">
+            <plugin name="CBBE">
+              <description>c</description>
+              <conditionFlags><flag name="body">CBBE</flag></conditionFlags>
+            </plugin>
+            <plugin name="3BA">
+              <description>t</description>
+              <conditionFlags><flag name="body">3BA</flag></conditionFlags>
+            </plugin>
+            <plugin name="UNP">
+              <description>u</description>
+              <conditionFlags><flag name="body">UNP</flag></conditionFlags>
+            </plugin>
+          </plugins>
+        </group>
+      </optionalFileGroups>
+    </installStep>
+  </installSteps>
+  <conditionalFileInstalls>
+    <patterns>
+      <pattern>
+        <dependencies operator="{op}">
+          <flagDependency flag="body" value="CBBE" />
+          <flagDependency flag="body" value="3BA" />
+        </dependencies>
+        <files><file source="extras/cbbe_family.ini" destination="cbbe_family.ini" /></files>
+      </pattern>
+    </patterns>
+  </conditionalFileInstalls>
+</config>"""
+
+
+@pytest.mark.parametrize("op", ["Or", " Or "])
+@pytest.mark.parametrize("pick,installed", [("CBBE", True), ("3BA", True),
+                                            ("UNP", False)])
+def test_apply_or_over_one_flag_with_two_values(tmp_path, op, pick, installed):
+    """The common Or idiom -- one flag, several accepted values -- must
+    install for any listed value, not only the last one parsed."""
+    staging = tmp_path / "20260711-000000-body-mod"
+    pay = staging / "payload"
+    (pay / "fomod").mkdir(parents=True)
+    (pay / "fomod" / "ModuleConfig.xml").write_text(
+        SAME_FLAG_OR_XML.replace("{op}", op), encoding="utf-8")
+    (pay / "extras").mkdir()
+    (pay / "extras" / "cbbe_family.ini").write_text("[x]")
+    fomod.apply(pay, staging, {"Main::Body": [pick]})
+    assert (staging / "payload_final" / "cbbe_family.ini").is_file() == installed
+
+
+def _at_least_one_tree():
+    plugin = lambda n: {"name": n, "description": "", "files": [], "flags": {}}
+    return {"steps": [{"name": "Main", "groups": [
+        {"name": "Pick", "type": "SelectAtLeastOne",
+         "plugins": [plugin("A"), plugin("B")]}]}]}
+
+
+def test_select_at_least_one_rejects_zero_picks():
+    tree = _at_least_one_tree()
+    with pytest.raises(fomod.FomodError):
+        fomod.selected_plugins(tree, {"Main::Pick": []})
+    with pytest.raises(fomod.FomodError):
+        fomod.selected_plugins(tree, {})
+
+
+def test_select_at_least_one_accepts_one_or_more_picks():
+    tree = _at_least_one_tree()
+    assert [p["name"] for p in fomod.selected_plugins(tree, {"Main::Pick": ["A"]})] == ["A"]
+    assert [p["name"] for p in
+            fomod.selected_plugins(tree, {"Main::Pick": ["A", "B"]})] == ["A", "B"]
+
+
+NESTED_XML = """<config xmlns="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
+  <moduleName>Nested Mod</moduleName>
+  <installSteps order="Explicit">
+    <installStep name="Main">
+      <optionalFileGroups order="Explicit">
+        <group name="Flags" type="SelectAny">
+          <plugins order="Explicit">
+            <plugin name="X">
+              <description>x</description>
+              <conditionFlags><flag name="x">1</flag></conditionFlags>
+            </plugin>
+            <plugin name="A">
+              <description>a</description>
+              <conditionFlags><flag name="a">1</flag></conditionFlags>
+            </plugin>
+            <plugin name="B">
+              <description>b</description>
+              <conditionFlags><flag name="b">1</flag></conditionFlags>
+            </plugin>
+          </plugins>
+        </group>
+      </optionalFileGroups>
+    </installStep>
+  </installSteps>
+  <conditionalFileInstalls>
+    <patterns>
+      <pattern>
+        {deps}
+        <files><file source="extras/c.txt" destination="c.txt" /></files>
+      </pattern>
+    </patterns>
+  </conditionalFileInstalls>
+</config>"""
+
+AND_X_OR_AB = """<dependencies operator="And">
+          <flagDependency flag="x" value="1" />
+          <dependencies operator="Or">
+            <flagDependency flag="a" value="1" />
+            <flagDependency flag="b" value="1" />
+          </dependencies>
+        </dependencies>"""
+
+OR_X_AND_AB = """<dependencies operator="Or">
+          <flagDependency flag="x" value="1" />
+          <dependencies operator="And">
+            <flagDependency flag="a" value="1" />
+            <flagDependency flag="b" value="1" />
+          </dependencies>
+        </dependencies>"""
+
+
+def _nested_staging(tmp_path, deps):
+    staging = tmp_path / "20260711-000000-nested-mod"
+    pay = staging / "payload"
+    (pay / "fomod").mkdir(parents=True)
+    (pay / "fomod" / "ModuleConfig.xml").write_text(
+        NESTED_XML.replace("{deps}", deps), encoding="utf-8")
+    (pay / "extras").mkdir()
+    (pay / "extras" / "c.txt").write_text("c")
+    return staging, pay
+
+
+def test_apply_nested_or_inside_and_installs(tmp_path):
+    """Issue #3: And(x, Or(a, b)) with x=1, a=1 must install."""
+    staging, pay = _nested_staging(tmp_path, AND_X_OR_AB)
+    count = fomod.apply(pay, staging, {"Main::Flags": ["X", "A"]})
+    assert (staging / "payload_final" / "c.txt").is_file()
+    assert count == 1
+
+
+def test_apply_nested_or_inside_and_needs_one_of_group(tmp_path):
+    staging, pay = _nested_staging(tmp_path, AND_X_OR_AB)
+    count = fomod.apply(pay, staging, {"Main::Flags": ["X"]})
+    assert not (staging / "payload_final" / "c.txt").exists()
+    assert count == 0
+
+
+@pytest.mark.parametrize("picks,installed", [(["A"], False), (["A", "B"], True),
+                                             (["X"], True), ([], False)])
+def test_apply_nested_and_inside_or(tmp_path, picks, installed):
+    staging, pay = _nested_staging(tmp_path, OR_X_AND_AB)
+    fomod.apply(pay, staging, {"Main::Flags": picks})
+    assert (staging / "payload_final" / "c.txt").is_file() == installed
+
+
+def test_parse_nested_keeps_flat_flags_and_tree(tmp_path):
+    _, pay = _nested_staging(tmp_path, AND_X_OR_AB)
+    entry = fomod.parse(pay)["conditional"][0]
+    assert entry["operator"] == "And"
+    assert entry["deps"] == [("x", "1"), ("a", "1"), ("b", "1")]
+    assert entry["flags"] == {"x": "1", "a": "1", "b": "1"}
+    assert entry["cond"] == ("And", [("x", "1"), ("Or", [("a", "1"), ("b", "1")])])
+
+
+def test_parse_nested_group_without_flags_is_dropped(tmp_path):
+    deps = """<dependencies operator="And">
+          <flagDependency flag="x" value="1" />
+          <dependencies operator="Or">
+            <fileDependency file="Skyrim.esm" state="Active" />
+          </dependencies>
+        </dependencies>"""
+    staging, pay = _nested_staging(tmp_path, deps)
+    assert fomod.parse(pay)["conditional"][0]["cond"] == ("And", [("x", "1")])
+    fomod.apply(pay, staging, {"Main::Flags": ["X"]})
+    assert (staging / "payload_final" / "c.txt").is_file()
+
+
+def test_apply_pattern_with_no_flags_anywhere_installs_nothing(tmp_path):
+    deps = """<dependencies operator="Or">
+          <dependencies operator="And">
+            <fileDependency file="Skyrim.esm" state="Active" />
+          </dependencies>
+        </dependencies>"""
+    staging, pay = _nested_staging(tmp_path, deps)
+    fomod.apply(pay, staging, {"Main::Flags": ["X", "A", "B"]})
+    assert not (staging / "payload_final" / "c.txt").exists()

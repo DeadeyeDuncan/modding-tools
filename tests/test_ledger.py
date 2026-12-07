@@ -542,6 +542,77 @@ class MigrateTests(LedgerTestCase):
         # regression: no orphan manifest may spill before the save gate
         self.assertEqual({p.name for p in self.manifests.iterdir()}, manifests_before)
 
+    def test_malformed_dates_flagged_manual_nonzero_exit(self):
+        # a present-but-malformed date is a pre-existing violation migrate
+        # tolerates on save; it must still be reported and exit nonzero
+        cases = [
+            ({"name": "Bad Installed", "installed": "2026/06/20", "nexus": 5},
+             "MANUAL Bad Installed: 'installed' '2026/06/20' is not YYYY-MM-DD"),
+            ({"name": "Bad Removed", "installed": "2026-06-20", "nexus": 5,
+              "removed": "yesterday", "removedReason": "x"},
+             "MANUAL Bad Removed: 'removed' 'yesterday' is not YYYY-MM-DD"),
+        ]
+        for entry, expected in cases:
+            for argv in ((), ("--apply",)):
+                with self.subTest(name=entry["name"], argv=argv):
+                    self.write_ledger([dict(entry)])
+                    code, out = self.run_cli("migrate", *argv)
+                    self.assertEqual(code, 1)
+                    self.assertIn(expected, out)
+        # apply still saved the unrelated normalization
+        self.assertEqual(self.reload()["mods"][0]["nexusId"], 5)
+
+    def test_sanitized_name_collision_leaves_no_orphan_manifest(self):
+        # "Mod A" and "Mod-A" are distinct names but share manifests\Mod-A.txt;
+        # the second extraction must be a SKIP, not a mid-write abort that
+        # leaves the first manifest on disk with no ledger entry pointing at it
+        self.write_ledger([
+            {"name": "Mod A", "installed": "2026-06-20", "files": ["meshes\\a.nif"]},
+            {"name": "Mod-A", "installed": "2026-06-20", "files": ["meshes\\b.nif"]},
+        ])
+        code, out = self.run_cli("migrate", "--apply")
+        self.assertEqual(code, 1)
+        self.assertIn("SKIP Mod-A (manifest collision)", out)
+        mods = {e["name"]: e for e in self.reload()["mods"]}
+        self.assertEqual(mods["Mod A"]["manifest"], "manifests\\Mod-A.txt")
+        self.assertNotIn("files", mods["Mod A"])
+        self.assertEqual(mods["Mod-A"]["files"], ["meshes\\b.nif"])  # untouched
+        self.assertNotIn("manifest", mods["Mod-A"])
+        raw = (self.manifests / "Mod-A.txt").read_bytes()
+        self.assertIn(b"meshes\\a.nif", raw)
+        self.assertNotIn(b"meshes\\b.nif", raw)
+
+    def test_space_variant_names_do_not_share_manifest(self):
+        # names differing only in spacing (or spacing + case, which collide on
+        # Windows' case-insensitive filesystem) map to one manifest file
+        for other in ("Mod  A", "MOD-a"):
+            with self.subTest(other=other):
+                for p in self.manifests.iterdir():
+                    p.unlink()
+                self.write_ledger([
+                    {"name": "Mod A", "installed": "2026-06-20", "files": ["meshes\\a.nif"]},
+                    {"name": other, "installed": "2026-06-20", "files": ["meshes\\b.nif"]},
+                ])
+                code, out = self.run_cli("migrate", "--apply")
+                self.assertEqual(code, 1)
+                self.assertIn(f"SKIP {other} (manifest collision)", out)
+                mods = {e["name"]: e for e in self.reload()["mods"]}
+                self.assertEqual(mods["Mod A"]["manifest"], "manifests\\Mod-A.txt")
+                self.assertEqual(mods[other]["files"], ["meshes\\b.nif"])
+                self.assertEqual([p.name for p in self.manifests.iterdir()], ["Mod-A.txt"])
+
+    def test_sanitized_name_collision_same_content_shares_manifest(self):
+        # identical content is not a collision (same rule as an existing file)
+        self.write_ledger([
+            {"name": "Mod A", "installed": "2026-06-20", "files": ["meshes\\a.nif"]},
+            {"name": "Mod-A", "installed": "2026-06-20", "files": ["meshes\\a.nif"]},
+        ])
+        code, out = self.run_cli("migrate", "--apply")
+        self.assertEqual(code, 0)
+        mods = {e["name"]: e for e in self.reload()["mods"]}
+        self.assertEqual(mods["Mod A"]["manifest"], "manifests\\Mod-A.txt")
+        self.assertEqual(mods["Mod-A"]["manifest"], "manifests\\Mod-A.txt")
+
 
 class CheckTests(LedgerTestCase):
     def make_manifest(self, name, paths, create_files=True):

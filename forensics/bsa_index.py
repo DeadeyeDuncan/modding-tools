@@ -42,6 +42,7 @@ listing) so a future parsing gap is loud (a WARN + fallback), not silent.
 """
 import argparse
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -125,6 +126,14 @@ def list_bsa(bsarch, bsa_path, tmp_root):
                  "for %s (fix bsarch_list_cmd per usage text if this persists)"
                  % (rc, Path(bsa_path).name))
     out = Path(tmp_root) / ("bsa-unpack-" + Path(bsa_path).stem)
+    # Walk only what THIS unpack produces: clear leftovers from an earlier
+    # unpack (older archive version, or another archive with the same stem).
+    # Only ever this one folder; never follow a link/junction out of tmp_root.
+    if out.is_symlink() or getattr(out, "is_junction", lambda: False)():
+        raise _lib.ForensicsError("refusing to clear unpack folder %s: it is a "
+                                  "link, not a plain folder" % out)
+    if out.is_dir():
+        shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
     rc, text = _lib.run(bsarch_unpack_cmd(bsarch, bsa_path, out))
     if rc != 0:
