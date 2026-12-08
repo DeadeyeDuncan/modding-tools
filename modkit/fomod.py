@@ -55,12 +55,18 @@ def _cond(node):
     return (op, children)
 
 
+def _flag_is(flags, name, value):
+    """FOMOD treats a flag no chosen plugin set as the empty string, so
+    value="" matches an unset flag (and a flag explicitly set to "")."""
+    return flags.get(name, "") == value
+
+
 def _cond_met(cond, flags):
     """Evaluate a _cond tree against the active flags dict."""
     op, children = cond
     match = any if op == "Or" else all
     return match(_cond_met(c, flags) if isinstance(c[1], list)
-                 else flags.get(c[0]) == c[1] for c in children)
+                 else _flag_is(flags, c[0], c[1]) for c in children)
 
 
 def parse(payload_dir):
@@ -193,7 +199,7 @@ def apply(payload_dir, staging_dir, picks):
             met = _cond_met(cond["cond"], flags)
         else:
             match = any if cond.get("operator") == "Or" else all
-            met = match(flags.get(k) == v for k, v in deps)
+            met = match(_flag_is(flags, k, v) for k, v in deps)
         if met:
             file_specs += cond["files"]
     dest_root = Path(staging_dir) / "payload_final"
