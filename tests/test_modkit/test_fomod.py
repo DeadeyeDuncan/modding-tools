@@ -420,3 +420,101 @@ def test_apply_pattern_with_no_flags_anywhere_installs_nothing(tmp_path):
     staging, pay = _nested_staging(tmp_path, deps)
     fomod.apply(pay, staging, {"Main::Flags": ["X", "A", "B"]})
     assert not (staging / "payload_final" / "c.txt").exists()
+
+
+UNSET_FLAG_XML = """<config xmlns="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
+  <moduleName>Unset Flag Mod</moduleName>
+  {steps}
+  <conditionalFileInstalls>
+    <patterns>
+      <pattern>
+        {deps}
+        <files><file source="a.esp" destination="a.esp" /></files>
+      </pattern>
+    </patterns>
+  </conditionalFileInstalls>
+</config>"""
+
+BODY_STEP = """<installSteps order="Explicit">
+    <installStep name="Main">
+      <optionalFileGroups order="Explicit">
+        <group name="Body" type="SelectAny">
+          <plugins order="Explicit">
+            <plugin name="CBBE">
+              <description>c</description>
+              <conditionFlags><flag name="body">CBBE</flag></conditionFlags>
+            </plugin>
+            <plugin name="Other">
+              <description>o</description>
+              <conditionFlags><flag name="other">1</flag></conditionFlags>
+            </plugin>
+          </plugins>
+        </group>
+      </optionalFileGroups>
+    </installStep>
+  </installSteps>"""
+
+BODY_UNSET = """<dependencies>
+          <flagDependency flag="body" value="" />
+        </dependencies>"""
+
+BODY_UNSET_IN_OR = """<dependencies operator="And">
+          <dependencies operator="Or">
+            <flagDependency flag="body" value="" />
+            <flagDependency flag="body" value="UNP" />
+          </dependencies>
+        </dependencies>"""
+
+
+def _unset_staging(tmp_path, deps=BODY_UNSET, steps=""):
+    stg = tmp_path / "20260711-000000-unset-mod"
+    p = stg / "payload"
+    (p / "fomod").mkdir(parents=True)
+    (p / "fomod" / "ModuleConfig.xml").write_text(
+        UNSET_FLAG_XML.replace("{steps}", steps).replace("{deps}", deps),
+        encoding="utf-8")
+    (p / "a.esp").write_text("TES4")
+    return stg, p
+
+
+def test_apply_unset_flag_matches_empty_value(tmp_path):
+    """Issue #4: FOMOD treats a flag no plugin set as "", so
+    <flagDependency flag="body" value=""/> matches with no plugins."""
+    stg, p = _unset_staging(tmp_path)
+    assert fomod.apply(p, stg, {}) == 1
+    assert (stg / "payload_final" / "a.esp").is_file()
+
+
+def test_apply_set_flag_does_not_match_empty_value(tmp_path):
+    stg, p = _unset_staging(tmp_path, steps=BODY_STEP)
+    assert fomod.apply(p, stg, {"Main::Body": ["CBBE"]}) == 0
+    assert not (stg / "payload_final" / "a.esp").exists()
+
+
+@pytest.mark.parametrize("picks,installed", [([], True), (["Other"], True),
+                                             (["CBBE"], False)])
+def test_apply_unset_flag_matches_empty_value_in_nested_or(tmp_path, picks,
+                                                           installed):
+    stg, p = _unset_staging(tmp_path, deps=BODY_UNSET_IN_OR, steps=BODY_STEP)
+    fomod.apply(p, stg, {"Main::Body": picks})
+    assert (stg / "payload_final" / "a.esp").is_file() == installed
+
+
+@pytest.mark.parametrize("picks,installed", [([], True), (["Other"], True),
+                                             (["CBBE"], False)])
+def test_apply_unset_flag_matches_empty_value_flat_fallback(tmp_path, monkeypatch,
+                                                            picks, installed):
+    """An entry without "cond" (a hand-built or older tree) takes apply()'s
+    flat deps path; it must treat an unset flag as "" too."""
+    stg, p = _unset_staging(tmp_path, steps=BODY_STEP)
+    real_parse = fomod.parse
+
+    def parse_without_cond(payload_dir):
+        tree = real_parse(payload_dir)
+        for entry in tree["conditional"]:
+            entry.pop("cond", None)
+        return tree
+
+    monkeypatch.setattr(fomod, "parse", parse_without_cond)
+    fomod.apply(p, stg, {"Main::Body": picks})
+    assert (stg / "payload_final" / "a.esp").is_file() == installed
