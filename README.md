@@ -82,7 +82,7 @@ Tests use `pytest` against synthetic fixtures under `tmp_path`, so no test touch
 py -3 -m pytest        # from the repo root
 ```
 
-There are 320 test functions across 23 test files.
+There are 353 test functions across 23 test files.
 
 </details>
 
