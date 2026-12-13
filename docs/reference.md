@@ -158,4 +158,4 @@ Tests use `pytest` (standard library only otherwise). They run against synthetic
 py -3 -m pytest        # from the repo root
 ```
 
-There are roughly 320 test functions across 23 test files covering the modkit pipeline, ledger, and forensics tools.
+There are roughly 353 test functions across 23 test files covering the modkit pipeline, ledger, and forensics tools.
